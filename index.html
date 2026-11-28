@@ -31,6 +31,9 @@
   .tile .num{position:absolute;bottom:9%;font-size:calc(var(--cell)*.16);color:var(--dim);
     font-variant-numeric:tabular-nums;pointer-events:none}
   .tile.dragging{z-index:2;cursor:grabbing}
+  .tile svg{transition:none}
+  .tile.turning{border-color:var(--gold)}
+  .tile.turning svg{color:var(--gold)}
   .edge{display:grid;place-items:center}
   .edge.h{width:34px;height:var(--cell)} .edge.v{height:34px;width:var(--cell)}
   .edge button{width:30px;height:30px;border-radius:8px;border:1px solid var(--line);background:var(--panel);
@@ -126,7 +129,7 @@
     const n=S.n, steps=mod(signed,n);
     const line = i => Array.from({length:n}, (_,j)=> axis==='row' ? at(i,j) : at(j,i));
     if(steps){ const cells=line(idx), old=cells.map(c=>S.tiles[c]); cells.forEach((c,j)=>{ S.tiles[c]=old[mod(j-steps,n)]; }); }
-    const turn=(i,amt)=>{ if(i<0||i>=n) return; line(i).forEach(c=>{ const t=S.tiles[c]; S.tiles[c]={id:t.id,o:mod(t.o+amt,K)}; }); };
+    const turn=(i,amt)=>{ if(i<0||i>=n) return; line(i).forEach(c=>{ const t=S.tiles[c]; S.tiles[c]={id:t.id,o:mod(t.o+amt,K),a:(t.a ?? t.o*90)+amt*90}; }); };
     const after = axis==='row' ? signed : -signed;   // row right: below clockwise. column up: right clockwise.
     turn(idx+1, after); turn(idx-1, -after);
   }
@@ -135,6 +138,7 @@
     d = Math.max(-S.n, Math.min(S.n, d));
     S.history.push({t:S.tiles.map(t=>({...t})), m:S.moves});
     applySlide(axis, idx, d);
+    S.anim = {axis, idx, d, off: S.dragOff||0}; S.dragOff=0;
     S.moves += Math.abs(d);
     if(S.scrambled && !S.running && !isSolved()){ S.running=true; S.t0=performance.now()-S.elapsed; tick(); }
     if(isSolved() && S.scrambled) finish();
@@ -265,6 +269,26 @@
     const avail = Math.min(window.innerWidth, 560) - 32 - 2*40 - (S.n+1)*6;
     document.documentElement.style.setProperty('--cell', Math.max(38, Math.min(96, Math.floor(avail/S.n))) + 'px');
   }
+  // slide the moved line in, then turn the neighbouring arrows like gears
+  function animate({axis,idx,d,off}){
+    const step=cellPx()+6, tiles=[...document.querySelectorAll('.tile')];
+    const pos = el => axis==='row' ? +el.dataset.r : +el.dataset.c;
+    const after = axis==='row' ? d : -d;
+    const moved=[], turned=[];
+    tiles.forEach(el=>{
+      const p=pos(el);
+      if(p===idx){ el.style.transition='none'; el.style.transform = (axis==='row'?'translateX(':'translateY(') + (off - d*step) + 'px)'; moved.push(el); }
+      else if(p===idx+1 || p===idx-1){
+        const amt = p===idx+1 ? after : -after, svg=el.firstChild, t=S.tiles[at(+el.dataset.r,+el.dataset.c)], to=t.a ?? t.o*90;
+        svg.style.transform=`rotate(${to-amt*90+(amt/d)*(off/step)*90}deg)`; turned.push([el,svg,to]);
+      }
+    });
+    void document.body.offsetWidth;
+    moved.forEach(el=>{ el.style.transition='transform 220ms ease-out'; el.style.transform=''; });
+    turned.forEach(([el,svg,to])=>{ el.classList.add('turning');
+      svg.style.transition='transform 360ms cubic-bezier(.3,1.4,.5,1) 140ms'; svg.style.transform=`rotate(${to}deg)`;
+      setTimeout(()=>el.classList.remove('turning'),650); });
+  }
   function render(){
     sizeCells();
     const n=S.n, b=$('board'); b.innerHTML='';
@@ -282,7 +306,7 @@
         el.className='tile' + (t.id===at(r,c)+1 && t.o===0 ? ' home':'');
         el.dataset.r=r; el.dataset.c=c;
         el.innerHTML = ARROW + `<span class="num">${t.id}</span>`;
-        el.firstChild.style.transform = `rotate(${t.o*90}deg)`;
+        el.firstChild.style.transform = `rotate(${t.a ?? t.o*90}deg)`;
         b.appendChild(el);
       }
       b.appendChild(edge('h','▶',`Row ${r+1} right`,()=>userSlide('row',r,1)));
@@ -290,6 +314,7 @@
     b.appendChild(corner());
     for(let c=0;c<n;c++) b.appendChild(edge('v','▼',`Column ${c+1} down`,()=>userSlide('col',c,1)));
     b.appendChild(corner());
+    if(S.anim){ animate(S.anim); S.anim=null; }
     $('moves').textContent=S.moves;
     if(!S.running) $('time').textContent=fmt(S.elapsed);
     $('hint').classList.toggle('hide', S.mode==='practice' || !S.scrambled);
@@ -333,12 +358,21 @@
     }
     const v = drag.axis==='row' ? dx : dy;
     drag.els.forEach(t=>{ t.style.transform = drag.axis==='row' ? `translateX(${v}px)` : `translateY(${v}px)`; });
+    if(S.mode==='practice' || S.scrambled){
+      const idx = drag.axis==='row'?drag.r:drag.c, frac=v/(cellPx()+6), after = drag.axis==='row'?frac:-frac;
+      document.querySelectorAll('.tile').forEach(el=>{
+        const p = drag.axis==='row' ? +el.dataset.r : +el.dataset.c;
+        if(p!==idx+1 && p!==idx-1) return;
+        const t=S.tiles[at(+el.dataset.r,+el.dataset.c)], base=t.a ?? t.o*90, amt = p===idx+1?after:-after;
+        el.firstChild.style.transition='none'; el.firstChild.style.transform=`rotate(${base+amt*90}deg)`;
+      });
+    }
   });
   $('board').addEventListener('pointerup', e=>{
     if(!drag) return; const d=drag; drag=null;
     if(!d.axis) return;
     const v = d.axis==='row' ? e.clientX-d.x : e.clientY-d.y;
-    const steps = Math.round(v/(cellPx()+6));
+    const steps = Math.round(v/(cellPx()+6)); S.dragOff = v;
     if(steps){ S.banner=''; userSlide(d.axis, d.axis==='row'?d.r:d.c, steps); } else render();
   });
   $('board').addEventListener('pointercancel', ()=>{ drag=null; render(); });
