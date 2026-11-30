@@ -80,6 +80,27 @@
   .tile.home{border-color:var(--good);color:var(--good)}
   .tile.upright:not(.home){border-color:var(--muted)}
   .hint{margin:8px 0 0}
+  .diff{display:flex;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:10px 14px}
+  .diff .cap{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.09em}
+  .meter{display:flex;gap:3px;flex:1;min-width:90px}
+  .meter i{flex:1;height:10px;border-radius:3px;background:var(--line);transition:background-color .25s}
+  .meter i.on{background:var(--accent)}
+  .meter i.on.hot{background:#e0703a}
+  .diff .txt{font-size:13px;color:var(--muted);white-space:nowrap}
+  .diff .txt b{color:var(--ink);font-weight:600}
+  .dialbox{display:flex;align-items:center;gap:14px;justify-content:center;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px 16px}
+  .knob{position:relative;width:84px;height:84px;flex:none;border-radius:50%;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+  .knob:active{cursor:grabbing}
+  .knob:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+  .knob .tick{position:absolute;left:50%;top:50%;width:2px;height:7px;margin:-42px 0 0 -1px;border-radius:1px;background:var(--line);transform-origin:1px 42px}
+  .knob .tick.on{background:var(--accent)}
+  .knob .cap{position:absolute;inset:12px;border-radius:50%;background:var(--tile);border:1.5px solid var(--muted);
+    box-shadow:0 2px 6px rgba(0,0,0,.14);transition:transform .15s cubic-bezier(.3,.9,.3,1)}
+  .knob .cap::after{content:"";position:absolute;left:50%;top:6px;width:4px;height:15px;margin-left:-2px;border-radius:2px;background:var(--accent)}
+  .knob.turning .cap{transition:none}
+  .dialtxt{font-size:13.5px;color:var(--muted);line-height:1.4}
+  .dialtxt b{display:block;font:600 19px/1.2 var(--display);color:var(--ink)}
+  @media (prefers-reduced-motion: reduce){ .knob .cap{transition:none} }
   .hint + .act{margin-top:8px}
 </style>
 </head>
@@ -101,6 +122,12 @@
     <div class="stat"><span id="thirdLabel">Streak</span><b id="third">0</b></div>
   </div>
 
+  <div class="diff" id="diff">
+    <span class="cap">Difficulty</span>
+    <div class="meter" id="meter" role="img"></div>
+    <span class="txt" id="diffText"></span>
+  </div>
+
   <div id="stage"></div>
   <p class="banner" id="banner" role="status"></p>
 
@@ -110,6 +137,11 @@
     <button class="act primary" id="share" hidden>Copy result</button>
     <button class="act primary" id="newp" hidden>New scramble</button>
     <div class="seg" id="size" hidden><button data-v="3" class="on">3×3</button><button data-v="4">4×4</button><button data-v="5">5×5</button></div>
+  </div>
+
+  <div class="dialbox" id="dialbox" hidden>
+    <div class="knob" id="knob" role="slider" tabindex="0" aria-label="Difficulty of the next scramble" aria-valuemin="1" aria-valuemax="10"><div class="cap"></div></div>
+    <div class="dialtxt"><b id="dialLevel"></b><span id="dialText"></span></div>
   </div>
 
   <details>
@@ -131,7 +163,7 @@
     <button class="act" id="more">Show a hint</button>
   </details>
 
-  <footer>One new puzzle every day at midnight, the same for everyone. Rows are numbered from the top, columns from the left.</footer>
+  <footer>One new puzzle every day at midnight, the same for everyone. The daily starts easy on Monday and gets harder through Sunday. Rows are numbered from the top, columns from the left.</footer>
 </main>
 
 <script>
@@ -150,6 +182,48 @@ function applyMove(tiles, n, axis, idx, steps){
 function mulberry(seed){ let a = seed>>>0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a>>>15, 1|a);
   t = t + Math.imul(t ^ t>>>7, 61|t) ^ t; return ((t ^ t>>>14)>>>0) / 4294967296; }; }
 function localDay(epochUTC){ const d = new Date(); return Math.floor((Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()) - epochUTC) / 864e5) + 1; }
+// ---- Difficulty: levels 1-10. Levels 1-6 are exactly that many moves from solved (checked by search);
+// 7-9 are longer scrambles; 10 is a full scramble. One move = one line slid by one cell.
+const LEVELS = 10;
+const levelDepth = (level, n) => level <= 6 ? level : level === 7 ? 8 : level === 8 ? 12 : level === 9 ? 20 : 40*n;
+const levelExact = level => level <= 6;
+// True if the position can be solved in fewer than k moves. Flat arrays, moves made and unmade in place.
+function solvableUnder(tiles, n, k){
+  const N = n*n, id = new Int8Array(N), o = new Int8Array(N), tmpI = new Int8Array(n), tmpO = new Int8Array(n);
+  tiles.forEach((t,i) => { id[i] = t.id - 1; o[i] = mod(t.o,4); });
+  const lines = [0,1].map(ax => Array.from({length:n}, (_,i) => lineCells(n, ax ? 'col' : 'row', i)));
+  function mv(ax, idx, st){
+    const c = lines[ax][idx];
+    for(let j=0;j<n;j++){ tmpI[j] = id[c[j]]; tmpO[j] = o[c[j]]; }
+    for(let j=0;j<n;j++){ const f = (j - st + n) % n; id[c[j]] = tmpI[f]; o[c[j]] = tmpO[f]; }
+    const after = ax ? -st : st;
+    if(idx+1 < n){ const d = lines[ax][idx+1]; for(let j=0;j<n;j++) o[d[j]] = (o[d[j]] + after + 4) & 3; }
+    if(idx > 0){ const d = lines[ax][idx-1]; for(let j=0;j<n;j++) o[d[j]] = (o[d[j]] - after + 4) & 3; }
+  }
+  const solved = () => { for(let i=0;i<N;i++) if(id[i] !== i || o[i]) return false; return true; };
+  function dfs(left, pa, pi, ps){
+    if(solved()) return true; if(!left) return false;
+    for(let ax=0;ax<2;ax++) for(let i=0;i<n;i++) for(let st=-1;st<=1;st+=2){
+      if(ax === pa && i === pi && st === -ps) continue;
+      mv(ax,i,st); const hit = dfs(left-1, ax, i, st); mv(ax,i,-st); if(hit) return true;
+    }
+    return false;
+  }
+  return dfs(k-1, -1, -1, 0);
+}
+function scrambleLevel(n, seed, level){
+  const R = mulberry(seed), k = levelDepth(level, n), solved = t => t.every((x,i) => x.id === i+1 && mod(x.o,4) === 0);
+  for(;;){
+    const t = Array.from({length:n*n}, (_,i) => ({id:i+1, o:0})); let pa = null, pi = -1, ps = 0;
+    for(let m=0;m<k;){ const axis = R()<.5?'row':'col', idx = Math.floor(R()*n), st = R()<.5?1:-1;
+      if(axis === pa && idx === pi && st === -ps) continue;
+      applyMove(t, n, axis, idx, st); pa = axis; pi = idx; ps = st; m++; }
+    t.forEach(x => { x.o = mod(x.o,4); });
+    if(solved(t)) continue;
+    if(levelExact(level) && solvableUnder(t, n, k)) continue;
+    return t;
+  }
+}
 const store = { get(k){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : null; }catch(_){ return null; } },
                 set(k,v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(_){} } };
 
@@ -240,13 +314,15 @@ function GearBoard(root, opts){
   const $ = id => document.getElementById(id);
   const EPOCH = Date.UTC(2026,10,26), URL_TEXT = 'kdrsoccer.github.io/gear-torus';
   const ARROW = '<svg viewBox="0 0 40 40" aria-hidden="true"><polyline points="8,25 20,13 32,25" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-  const G = { mode:'daily', n:3, day:localDay(EPOCH), moves:0, elapsed:0, running:false, t0:0, done:false, history:[], start:null };
+  const DAILY_LEVEL = [8,2,3,4,5,6,7];   // Sunday..Saturday: Monday is the easiest day, Sunday the hardest
+  const dailyLevel = () => DAILY_LEVEL[new Date().getDay()];
+  const G = { mode:'daily', n:3, level:3, dial:Math.min(LEVELS, Math.max(1, store.get('gt-dial') || 3)), day:localDay(EPOCH), moves:0, elapsed:0, running:false, t0:0, done:false, history:[], start:null };
 
   const solvedTiles = n => Array.from({length:n*n}, (_,i) => ({id:i+1, o:0}));
   const isSolved = t => t.every((x,i) => x.id === i+1 && mod(x.o,4) === 0);
-  function scramble(n, seed){ const R = mulberry(seed), t = solvedTiles(n);
-    do { for(let i=0;i<40*n;i++) applyMove(t, n, R()<.5?'row':'col', Math.floor(R()*n), R()<.5?1:-1); } while(isSolved(t));
-    t.forEach(x => { x.o = mod(x.o,4); }); return t; }
+  const dailyTiles = () => scrambleLevel(3, 7000 + G.day, dailyLevel());
+  const par = () => levelExact(G.level) ? levelDepth(G.level, G.n) : 0;
+  const levelNote = (level, n) => levelExact(level) ? `solvable in ${level} move${level > 1 ? 's' : ''}` : level === LEVELS ? 'full scramble' : `${levelDepth(level, n)}-move scramble`;
   const pack = t => t.map(x => [x.id, mod(x.o,4)]), unpack = a => a.map(([id,o]) => ({id,o}));
   const fmt = ms => { const s = Math.floor(ms/1000); return Math.floor(s/60) + ':' + String(s%60).padStart(2,'0'); };
 
@@ -262,20 +338,38 @@ function GearBoard(root, opts){
 
   function stats(){ return store.get('gt-stats') || {streak:0, last:0, solved:0}; }
   function save(){ if(G.mode !== 'daily') return;
-    store.set('gt-day', {day:G.day, tiles:pack(board.tiles), moves:G.moves, elapsed:now(), done:G.done}); }
+    store.set('gt-day2', {day:G.day, tiles:pack(board.tiles), moves:G.moves, elapsed:now(), done:G.done}); }
   const now = () => G.running ? Date.now() - G.t0 : G.elapsed;
   function win(){
     G.elapsed = now(); G.running = false; G.done = true; board.locked = true;
-    let msg = `Solved in ${G.moves} moves, ${fmt(G.elapsed)}.`;
+    let msg = `Solved in ${G.moves} move${G.moves === 1 ? '' : 's'}, ${fmt(G.elapsed)}.`;
+    if(par()) msg += G.moves <= par() ? ' That is the fewest possible.' : ` Fewest possible: ${par()}.`;
     if(G.mode === 'daily'){ const s = stats(); if(s.last !== G.day){ s.streak = s.last === G.day-1 ? s.streak+1 : 1; s.last = G.day; s.solved++; store.set('gt-stats', s); } }
-    else { const k = 'gt-best-'+G.n, b = store.get(k); if(!b || G.elapsed < b){ store.set(k, G.elapsed); msg += ' New best.'; } }
+    else { const k = bestKey(), b = store.get(k); if(!b || G.elapsed < b){ store.set(k, G.elapsed); msg += ' New best.'; } }
     G.banner = msg;
   }
+  const bestKey = () => 'gt-best-' + G.n + '-' + G.level;
+  function paintMeter(){
+    const m = $('meter'); if(!m.children.length) for(let i=0;i<LEVELS;i++) m.appendChild(document.createElement('i'));
+    [...m.children].forEach((x,i) => { x.className = i < G.level ? (i >= 7 ? 'on hot' : 'on') : ''; });
+    m.setAttribute('aria-label', `Difficulty ${G.level} out of ${LEVELS}`);
+    $('diffText').innerHTML = `<b>${G.level}/${LEVELS}</b> · ${levelNote(G.level, G.n)}`;
+  }
+  function paintDial(){
+    const k = $('knob'); if(!k.querySelector('.tick')) for(let i=0;i<LEVELS;i++){ const t = document.createElement('span'); t.className = 'tick';
+      t.style.transform = `rotate(${-135 + i*30}deg)`; k.insertBefore(t, k.firstChild); }
+    k.querySelectorAll('.tick').forEach((t,i) => t.classList.toggle('on', LEVELS - 1 - i < G.dial));
+    k.querySelector('.cap').style.transform = `rotate(${-135 + (G.dial-1)*30}deg)`;
+    k.setAttribute('aria-valuenow', G.dial); k.setAttribute('aria-valuetext', `Level ${G.dial}, ${levelNote(G.dial, G.n)}`);
+    $('dialLevel').textContent = `Level ${G.dial}`;
+    $('dialText').textContent = G.dial === G.level ? `${levelNote(G.dial, G.n)}` : `${levelNote(G.dial, G.n)} · press New scramble`;
+  }
   function paint(){
+    paintMeter(); paintDial(); $('dialbox').hidden = G.mode === 'daily';
     $('moves').textContent = G.moves; $('time').textContent = fmt(now());
     const daily = G.mode === 'daily';
     $('thirdLabel').textContent = daily ? 'Streak' : 'Best';
-    $('third').textContent = daily ? stats().streak : (store.get('gt-best-'+G.n) ? fmt(store.get('gt-best-'+G.n)) : '–');
+    $('third').textContent = daily ? stats().streak : (store.get(bestKey()) ? fmt(store.get(bestKey())) : '–');
     $('sub').innerHTML = daily ? `Daily <b>#${G.day}</b> · invented by <b>Kyle Rothwell</b>` : 'Practice · invented by <b>Kyle Rothwell</b>';
     $('banner').textContent = G.banner || '';
     $('share').hidden = !(daily && G.done); $('newp').hidden = daily; $('size').hidden = daily;
@@ -284,13 +378,24 @@ function GearBoard(root, opts){
   function load(tiles, n){ G.n = n; G.start = pack(tiles); G.moves = 0; G.elapsed = 0; G.running = false; G.done = false; G.history = []; G.banner = '';
     board.locked = false; board.set(n, tiles); }
   function startDaily(){
-    G.mode = 'daily'; G.day = localDay(EPOCH); const fresh = scramble(3, 7000 + G.day), sv = store.get('gt-day');
+    G.mode = 'daily'; G.day = localDay(EPOCH); G.level = dailyLevel(); const fresh = dailyTiles(), sv = store.get('gt-day2');
     load(fresh, 3);
     if(sv && sv.day === G.day){ board.set(3, unpack(sv.tiles)); G.moves = sv.moves; G.elapsed = sv.elapsed; G.done = sv.done; board.locked = sv.done;
-      if(sv.done) G.banner = `Solved in ${sv.moves} moves, ${fmt(sv.elapsed)}. Come back tomorrow.`; }
+      if(sv.done) G.banner = `Solved in ${sv.moves} move${sv.moves === 1 ? '' : 's'}, ${fmt(sv.elapsed)}. Come back tomorrow.`; }
     paint();
   }
-  function startPractice(n){ G.mode = 'practice'; load(scramble(n, (Math.random()*2**31)|0), n); paint(); }
+  function startPractice(n){ G.mode = 'practice'; G.level = G.dial; load(scrambleLevel(n, (Math.random()*2**31)|0, G.level), n); paint(); }
+  function setDial(v){ v = Math.min(LEVELS, Math.max(1, Math.round(v))); if(v === G.dial) return; G.dial = v; store.set('gt-dial', v); paintDial(); }
+  (() => { const k = $('knob'); let on = false;
+    const at = e => { const r = k.getBoundingClientRect(), dx = e.clientX - (r.left + r.width/2), dy = e.clientY - (r.top + r.height/2);
+      if(Math.hypot(dx,dy) < 6) return; const a = Math.max(-135, Math.min(135, Math.atan2(dx, -dy) * 180 / Math.PI)); setDial((a + 135) / 30 + 1); };
+    k.addEventListener('pointerdown', e => { on = true; k.classList.add('turning'); try{ k.setPointerCapture(e.pointerId); }catch(_){} at(e); });
+    k.addEventListener('pointermove', e => { if(on) at(e); });
+    const end = () => { on = false; k.classList.remove('turning'); };
+    k.addEventListener('pointerup', end); k.addEventListener('pointercancel', end);
+    k.addEventListener('keydown', e => { const d = { ArrowRight:1, ArrowUp:1, ArrowLeft:-1, ArrowDown:-1 }[e.key];
+      if(d){ setDial(G.dial + d); e.preventDefault(); } else if(e.key === 'Home'){ setDial(1); e.preventDefault(); } else if(e.key === 'End'){ setDial(LEVELS); e.preventDefault(); } });
+  })();
 
   $('mode').addEventListener('click', e => { const b = e.target.closest('button'); if(!b || b.dataset.v === G.mode) return;
     [...$('mode').children].forEach(x => x.classList.toggle('on', x === b)); b.dataset.v === 'daily' ? startDaily() : startPractice(G.n); });
@@ -299,9 +404,9 @@ function GearBoard(root, opts){
   $('newp').onclick = () => startPractice(G.n);
   $('undo').onclick = () => { if(G.done) return; board.refresh(); const h = G.history.pop(); if(!h) return;
     applyMove(board.tiles, G.n, h.axis, h.idx, -h.steps); G.moves -= Math.abs(h.steps); board.refresh(); save(); paint(); };
-  $('restart').onclick = () => { if(G.done && G.mode === 'daily') return; board.set(G.n, unpack(G.mode === 'daily' ? pack(scramble(3, 7000 + G.day)) : G.start));
+  $('restart').onclick = () => { if(G.done && G.mode === 'daily') return; board.set(G.n, unpack(G.mode === 'daily' ? pack(dailyTiles()) : G.start));
     G.moves = 0; G.history = []; G.done = false; board.locked = false; G.banner = ''; save(); paint(); };
-  $('share').onclick = async () => { const text = `Gear Torus #${G.day}\n${G.moves} moves · ${fmt(G.elapsed)}\n${URL_TEXT}`;
+  $('share').onclick = async () => { const text = `Gear Torus #${G.day} · level ${G.level}/${LEVELS}\n${G.moves} move${G.moves === 1 ? '' : 's'}${par() ? ' (fewest possible ' + par() + ')' : ''} · ${fmt(G.elapsed)}\n${URL_TEXT}`;
     try{ await navigator.clipboard.writeText(text); G.banner = 'Result copied.'; }catch(_){ G.banner = text.replace(/\n/g, ' · '); } paint(); };
   $('more').onclick = () => { if($('h1').hidden) $('h1').hidden = false; else { $('h2').hidden = false; $('more').hidden = true; } };
   setInterval(() => { if(G.running) $('time').textContent = fmt(now()); }, 250);
